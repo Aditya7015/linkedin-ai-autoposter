@@ -146,18 +146,20 @@ Strict Mermaid diagram rules:
 - Use simple alphanumeric node IDs (A, B, C...) and short labels in quotes, e.g. `A["API Gateway"] --> B["Auth Service"]`.
 - Do NOT include markdown fences (no ```mermaid).
 
-Return ONLY valid JSON with this exact schema:
-{{
-  "selected_index": 0,
-  "post_text": "The full LinkedIn post text ready to publish",
-  "mermaid_code": "flowchart LR\n  A[\"Client\"] --> B[\"API Gateway\"]"
-}}"""
+Return ONLY these three XML-style blocks (no extra commentary):
+<selected_index>0</selected_index>
+<post_text>
+The full LinkedIn post text ready to publish
+</post_text>
+<mermaid_code>
+flowchart LR
+  A["Client"] --> B["API Gateway"]
+</mermaid_code>"""
 
     payload: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.7,
-            "responseMimeType": "application/json",
         },
     }
 
@@ -175,20 +177,23 @@ Return ONLY valid JSON with this exact schema:
     data = resp.json()
 
     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    result = json.loads(raw_text, strict=False)
 
-    idx = int(result.get("selected_index", 0))
+    idx_match = re.search(r"<selected_index>\s*(\d+)\s*</selected_index>", raw_text)
+    post_match = re.search(r"<post_text>\s*(.*?)\s*</post_text>", raw_text, re.DOTALL)
+    mermaid_match = re.search(r"<mermaid_code>\s*(.*?)\s*</mermaid_code>", raw_text, re.DOTALL)
+
+    idx = int(idx_match.group(1)) if idx_match else 0
     if idx < 0 or idx >= len(candidates):
         idx = 0
 
-    post_text = (result.get("post_text") or "").strip()
+    post_text = (post_match.group(1) if post_match else "").strip()
     # Clean any accidental markdown bold/italic markers
     post_text = post_text.replace("**", "")
 
     if not post_text:
-        raise ValueError("Gemini returned an empty post_text.")
+        raise ValueError(f"Gemini returned an empty post_text. Raw output:\n{raw_text[:500]}")
 
-    mermaid_code = (result.get("mermaid_code") or "").strip()
+    mermaid_code = (mermaid_match.group(1) if mermaid_match else "").strip()
     mermaid_code = re.sub(r"^```(?:mermaid)?\s*|\s*```$", "", mermaid_code).strip()
 
     return {
