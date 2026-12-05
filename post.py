@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -153,7 +154,16 @@ Return ONLY valid JSON with this exact schema:
         },
     }
 
-    resp = requests.post(endpoint, json=payload, timeout=45)
+    resp = None
+    for attempt, delay in enumerate((0, 5, 15, 30), start=1):
+        if delay:
+            print(f"[warn] Gemini API temporary error, retrying in {delay}s (attempt {attempt}/4)...")
+            time.sleep(delay)
+        resp = requests.post(endpoint, json=payload, timeout=45)
+        if resp.status_code not in (429, 500, 502, 503, 504):
+            break
+
+    assert resp is not None
     resp.raise_for_status()
     data = resp.json()
 
