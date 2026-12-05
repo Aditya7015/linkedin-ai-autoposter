@@ -175,7 +175,7 @@ Return ONLY valid JSON with this exact schema:
     data = resp.json()
 
     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    result = json.loads(raw_text)
+    result = json.loads(raw_text, strict=False)
 
     idx = int(result.get("selected_index", 0))
     if idx < 0 or idx >= len(candidates):
