@@ -1,0 +1,50 @@
+name: LinkedIn AI/SaaS Autopost
+
+on:
+  schedule:
+    # Runs 3 times a week: Monday, Wednesday, Friday at 04:00 UTC (09:30 AM IST)
+    - cron: "0 4 * * 1,3,5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Generate post without publishing to LinkedIn"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  autopost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run LinkedIn Autoposter
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
+          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: python post.py
+
+      - name: Save posted history
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet posted_history.json; then
+            git add posted_history.json
+            git commit -m "chore: update posted_history.json"
+            git push
+          fi
