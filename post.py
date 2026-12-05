@@ -214,6 +214,41 @@ flowchart LR
     }
 
 
+def generate_cloudflare_flux_image(
+    image_prompt: str,
+    account_id: str,
+    api_token: str,
+) -> bytes | None:
+    """Generate a detailed, watermark-free image using FLUX.1-schnell on Cloudflare Workers AI (free tier)."""
+    if not account_id or not api_token or not image_prompt:
+        return None
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+        "/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    )
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = requests.post(
+            url,
+            headers=headers,
+            json={"prompt": image_prompt, "steps": 6},
+            timeout=90,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        b64_image = (payload.get("result") or {}).get("image")
+        if payload.get("success") and b64_image:
+            data = base64.b64decode(b64_image)
+            if len(data) > 5000:
+                return data
+    except (requests.RequestException, ValueError) as exc:
+        print(f"[warn] Cloudflare FLUX image generation failed: {exc}", file=sys.stderr)
+    return None
+
+
 def generate_flux_image(image_prompt: str, hf_token: str) -> bytes | None:
     """Generate a detailed, watermark-free image using FLUX.1-schnell via Hugging Face InferenceClient."""
     if not hf_token or not image_prompt:
@@ -410,9 +445,21 @@ def main() -> int:
     print(generated["post_text"])
     print("-------------------------------\n")
 
+    cf_account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    cf_api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+
     if dry_run:
-        hf_token = os.environ.get("HF_TOKEN", "").strip()
-        if hf_token:
+        if cf_account_id and cf_api_token:
+            print("Testing Cloudflare Workers AI FLUX.1-schnell image generation...")
+            test_bytes = generate_cloudflare_flux_image(
+                generated["image_prompt"], cf_account_id, cf_api_token
+            )
+            if test_bytes:
+                print(f"[dry-run] Cloudflare FLUX image generated successfully ({len(test_bytes)} bytes).")
+            else:
+                print("[dry-run] Cloudflare FLUX failed; would fall back to Mermaid diagram.")
+        elif hf_token:
             print("Testing Hugging Face FLUX.1-schnell image generation...")
             test_bytes = generate_flux_image(generated["image_prompt"], hf_token)
             if test_bytes:
@@ -422,11 +469,16 @@ def main() -> int:
         print("[dry-run] Skipping LinkedIn publish and history update.")
         return 0
 
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
     image_urn: str | None = None
     image_bytes: bytes | None = None
 
-    if hf_token:
+    if cf_account_id and cf_api_token:
+        print("Generating detailed FLUX.1-schnell image via Cloudflare Workers AI...")
+        image_bytes = generate_cloudflare_flux_image(
+            generated["image_prompt"], cf_account_id, cf_api_token
+        )
+
+    if not image_bytes and hf_token:
         print("Generating detailed FLUX.1-schnell image via Hugging Face...")
         image_bytes = generate_flux_image(generated["image_prompt"], hf_token)
 
