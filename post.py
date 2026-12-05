@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import re
@@ -214,17 +215,23 @@ flowchart LR
 
 
 def generate_flux_image(image_prompt: str, hf_token: str) -> bytes | None:
-    """Generate a detailed, watermark-free image using FLUX.1-schnell on Hugging Face."""
+    """Generate a detailed, watermark-free image using FLUX.1-schnell via Hugging Face InferenceClient."""
     if not hf_token or not image_prompt:
         return None
-    url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-    headers = {"Authorization": f"Bearer {hf_token}"}
     try:
-        resp = requests.post(url, headers=headers, json={"inputs": image_prompt}, timeout=90)
-        resp.raise_for_status()
-        if resp.headers.get("content-type", "").startswith("image/") and len(resp.content) > 5000:
-            return resp.content
-    except requests.RequestException as exc:
+        from huggingface_hub import InferenceClient
+
+        client = InferenceClient(provider="auto", api_key=hf_token)
+        image = client.text_to_image(
+            prompt=image_prompt,
+            model="black-forest-labs/FLUX.1-schnell",
+        )
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        data = buf.getvalue()
+        if len(data) > 5000:
+            return data
+    except Exception as exc:
         print(f"[warn] Hugging Face FLUX image generation failed: {exc}", file=sys.stderr)
     return None
 
