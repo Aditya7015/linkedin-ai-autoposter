@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import feedparser
 import requests
@@ -143,7 +144,8 @@ Strict style rules:
 Return ONLY valid JSON with this exact schema:
 {{
   "selected_index": 0,
-  "post_text": "The full LinkedIn post text ready to publish"
+  "post_text": "The full LinkedIn post text ready to publish",
+  "image_prompt": "A concise visual prompt (15-25 words) for a clean, modern tech diagram or illustration matching the post topic (e.g. microservices architecture diagram, dark slate background, minimal vector style, no text)"
 }}"""
 
     payload: dict[str, Any] = {
@@ -181,15 +183,74 @@ Return ONLY valid JSON with this exact schema:
     if not post_text:
         raise ValueError("Gemini returned an empty post_text.")
 
+    image_prompt = (result.get("image_prompt") or "").strip()
+    if not image_prompt:
+        image_prompt = f"Clean modern tech architecture diagram illustrating {candidates[idx]['title']}, minimal vector style, dark background, no text"
+
     return {
         "post_text": post_text,
+        "image_prompt": image_prompt,
         "selected_title": candidates[idx]["title"],
         "selected_link": candidates[idx]["link"],
     }
 
 
-def publish_to_linkedin(post_text: str, access_token: str, person_urn: str) -> str:
-    """Publish a text post to a personal LinkedIn profile via the official Posts API."""
+def generate_topic_image(image_prompt: str) -> bytes | None:
+    """Generate a topic-relevant image for free via Pollinations.ai."""
+    encoded = quote(image_prompt, safe="")
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1200&height=627&nologo=true"
+    try:
+        resp = requests.get(url, headers=REQUEST_HEADERS, timeout=60)
+        resp.raise_for_status()
+        if resp.headers.get("content-type", "").startswith("image/") and len(resp.content) > 1000:
+            return resp.content
+    except requests.RequestException as exc:
+        print(f"[warn] Image generation failed, falling back to text-only: {exc}", file=sys.stderr)
+    return None
+
+
+def upload_image_to_linkedin(image_bytes: bytes, access_token: str, person_urn: str) -> str:
+    """Upload image bytes to LinkedIn and return the image URN."""
+    api_version = os.environ.get("LINKEDIN_API_VERSION", "202601")
+    init_url = "https://api.linkedin.com/rest/images?action=initializeUpload"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "X-Restli-Protocol-Version": "2.0.0",
+        "LinkedIn-Version": api_version,
+    }
+    init_resp = requests.post(
+        init_url,
+        headers=headers,
+        json={"initializeUploadRequest": {"owner": person_urn}},
+        timeout=30,
+    )
+    if init_resp.status_code not in (200, 201):
+        raise RuntimeError(f"LinkedIn image init error {init_resp.status_code}: {init_resp.text}")
+
+    value = init_resp.json()["value"]
+    upload_url = value["uploadUrl"]
+    image_urn = value["image"]
+
+    put_resp = requests.put(
+        upload_url,
+        data=image_bytes,
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=60,
+    )
+    if put_resp.status_code not in (200, 201):
+        raise RuntimeError(f"LinkedIn image upload error {put_resp.status_code}: {put_resp.text}")
+
+    return image_urn
+
+
+def publish_to_linkedin(
+    post_text: str,
+    access_token: str,
+    person_urn: str,
+    image_urn: str | None = None,
+) -> str:
+    """Publish a text (or image + text) post to a personal LinkedIn profile."""
     api_version = os.environ.get("LINKEDIN_API_VERSION", "202601")
     url = "https://api.linkedin.com/rest/posts"
 
@@ -200,7 +261,7 @@ def publish_to_linkedin(post_text: str, access_token: str, person_urn: str) -> s
         "LinkedIn-Version": api_version,
     }
 
-    payload = {
+    payload: dict[str, Any] = {
         "author": person_urn,
         "commentary": post_text,
         "visibility": "PUBLIC",
@@ -212,6 +273,8 @@ def publish_to_linkedin(post_text: str, access_token: str, person_urn: str) -> s
         "lifecycleState": "PUBLISHED",
         "isReshareDisabledByAuthor": False,
     }
+    if image_urn:
+        payload["content"] = {"media": {"id": image_urn}}
 
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
     if resp.status_code not in (200, 201):
@@ -263,16 +326,25 @@ def main() -> int:
     print("\n--- Selected Topic ---")
     print(f"Title: {generated['selected_title']}")
     print(f"Link:  {generated['selected_link']}")
+    print(f"Image Prompt: {generated['image_prompt']}")
     print("\n--- Generated LinkedIn Post ---")
     print(generated["post_text"])
     print("-------------------------------\n")
 
     if dry_run:
-        print("[dry-run] Skipping LinkedIn publish and history update.")
+        print("[dry-run] Skipping image generation, LinkedIn publish, and history update.")
         return 0
 
+    image_urn: str | None = None
+    print("Generating topic image...")
+    image_bytes = generate_topic_image(generated["image_prompt"])
+    if image_bytes:
+        print("Uploading image to LinkedIn...")
+        image_urn = upload_image_to_linkedin(image_bytes, linkedin_token, person_urn)
+        print(f"Uploaded image: {image_urn}")
+
     print("Publishing to LinkedIn...")
-    post_id = publish_to_linkedin(generated["post_text"], linkedin_token, person_urn)
+    post_id = publish_to_linkedin(generated["post_text"], linkedin_token, person_urn, image_urn)
     print(f"Successfully published! Post ID: {post_id}")
 
     history.append(
