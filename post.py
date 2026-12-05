@@ -146,11 +146,14 @@ Strict Mermaid diagram rules:
 - Use simple alphanumeric node IDs (A, B, C...) and short labels in quotes, e.g. `A["API Gateway"] --> B["Auth Service"]`.
 - Do NOT include markdown fences (no ```mermaid).
 
-Return ONLY these three XML-style blocks (no extra commentary):
+Return ONLY these four XML-style blocks (no extra commentary):
 <selected_index>0</selected_index>
 <post_text>
 The full LinkedIn post text ready to publish
 </post_text>
+<image_prompt>
+A detailed, modern 3D isometric tech illustration of the architecture or concept (20-30 words, clean dark slate and neon cyan/indigo lighting, high detail, no text)
+</image_prompt>
 <mermaid_code>
 flowchart LR
   A["Client"] --> B["API Gateway"]
@@ -180,6 +183,7 @@ flowchart LR
 
     idx_match = re.search(r"<selected_index>\s*(\d+)\s*</selected_index>", raw_text)
     post_match = re.search(r"<post_text>\s*(.*?)\s*</post_text>", raw_text, re.DOTALL)
+    img_prompt_match = re.search(r"<image_prompt>\s*(.*?)\s*</image_prompt>", raw_text, re.DOTALL)
     mermaid_match = re.search(r"<mermaid_code>\s*(.*?)\s*</mermaid_code>", raw_text, re.DOTALL)
 
     idx = int(idx_match.group(1)) if idx_match else 0
@@ -193,15 +197,36 @@ flowchart LR
     if not post_text:
         raise ValueError(f"Gemini returned an empty post_text. Raw output:\n{raw_text[:500]}")
 
+    image_prompt = (img_prompt_match.group(1) if img_prompt_match else "").strip()
+    if not image_prompt:
+        image_prompt = f"Detailed modern 3D isometric tech illustration of {candidates[idx]['title']}, dark slate background, cyan and indigo lighting, no text"
+
     mermaid_code = (mermaid_match.group(1) if mermaid_match else "").strip()
     mermaid_code = re.sub(r"^```(?:mermaid)?\s*|\s*```$", "", mermaid_code).strip()
 
     return {
         "post_text": post_text,
+        "image_prompt": image_prompt,
         "mermaid_code": mermaid_code,
         "selected_title": candidates[idx]["title"],
         "selected_link": candidates[idx]["link"],
     }
+
+
+def generate_flux_image(image_prompt: str, hf_token: str) -> bytes | None:
+    """Generate a detailed, watermark-free image using FLUX.1-schnell on Hugging Face."""
+    if not hf_token or not image_prompt:
+        return None
+    url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+    headers = {"Authorization": f"Bearer {hf_token}"}
+    try:
+        resp = requests.post(url, headers=headers, json={"inputs": image_prompt}, timeout=90)
+        resp.raise_for_status()
+        if resp.headers.get("content-type", "").startswith("image/") and len(resp.content) > 5000:
+            return resp.content
+    except requests.RequestException as exc:
+        print(f"[warn] Hugging Face FLUX image generation failed: {exc}", file=sys.stderr)
+    return None
 
 
 def render_mermaid_diagram(mermaid_code: str) -> bytes | None:
@@ -373,22 +398,31 @@ def main() -> int:
     print("\n--- Selected Topic ---")
     print(f"Title: {generated['selected_title']}")
     print(f"Link:  {generated['selected_link']}")
-    print("\n--- Mermaid Diagram ---")
-    print(generated["mermaid_code"] or "(none)")
+    print(f"Image Prompt: {generated['image_prompt']}")
     print("\n--- Generated LinkedIn Post ---")
     print(generated["post_text"])
     print("-------------------------------\n")
 
     if dry_run:
-        print("[dry-run] Skipping diagram render, LinkedIn publish, and history update.")
+        print("[dry-run] Skipping image generation, LinkedIn publish, and history update.")
         return 0
 
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
     image_urn: str | None = None
-    print("Rendering architecture diagram...")
-    image_bytes = render_mermaid_diagram(generated["mermaid_code"])
+    image_bytes: bytes | None = None
+
+    if hf_token:
+        print("Generating detailed FLUX.1-schnell image via Hugging Face...")
+        image_bytes = generate_flux_image(generated["image_prompt"], hf_token)
+
+    if not image_bytes:
+        print("Rendering Mermaid architecture diagram...")
+        image_bytes = render_mermaid_diagram(generated["mermaid_code"])
+
     if not image_bytes:
         print("Falling back to article cover image...")
         image_bytes = fetch_article_image(generated["selected_link"])
+
     if image_bytes:
         print("Uploading image to LinkedIn...")
         image_urn = upload_image_to_linkedin(image_bytes, linkedin_token, person_urn)
