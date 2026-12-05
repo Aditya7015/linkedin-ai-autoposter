@@ -411,7 +411,15 @@ def main() -> int:
     print("-------------------------------\n")
 
     if dry_run:
-        print("[dry-run] Skipping image generation, LinkedIn publish, and history update.")
+        hf_token = os.environ.get("HF_TOKEN", "").strip()
+        if hf_token:
+            print("Testing Hugging Face FLUX.1-schnell image generation...")
+            test_bytes = generate_flux_image(generated["image_prompt"], hf_token)
+            if test_bytes:
+                print(f"[dry-run] Hugging Face image generated successfully ({len(test_bytes)} bytes).")
+            else:
+                print("[dry-run] Hugging Face failed; would fall back to Mermaid diagram.")
+        print("[dry-run] Skipping LinkedIn publish and history update.")
         return 0
 
     hf_token = os.environ.get("HF_TOKEN", "").strip()
