@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -11,7 +12,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import feedparser
 import requests
@@ -123,29 +123,34 @@ def generate_linkedin_post(candidates: list[dict[str, str]], api_key: str) -> di
         for i, item in enumerate(candidates)
     )
 
-    prompt = f"""You are helping build an authentic, emerging personal brand on LinkedIn focused on AI, Tech, and SaaS learning.
+    prompt = f"""You are helping build an authentic, emerging personal brand on LinkedIn teaching practical software engineering (backend systems, microservices, DevOps, CI/CD, AI integration, LangChain/LangGraph, AWS, RabbitMQ, and full-stack architecture).
 
-Below are today's trending articles/discussions:
+Below are today's trending tech/AI/SaaS items for inspiration:
 {candidates_text}
 
 Task:
-1. Pick the single BEST item (index) that teaches something genuinely useful to software engineers, AI builders, or SaaS founders.
-2. Write an engaging, educational LinkedIn post based on that topic.
+1. Pick the BEST item (index) that connects to a practical software engineering or AI-systems lesson (e.g., backend architecture, microservices, message queues, CI/CD, cloud/AWS, or LLM/agent workflows).
+2. Write an educational LinkedIn post teaching that engineering concept clearly.
+3. Write a clean, simple Mermaid diagram (`flowchart LR` or `sequenceDiagram`) that visually illustrates the architecture or flow taught in the post.
 
-Strict style rules:
-- Focus on *what we can learn* (practical insight, mental model, or architectural/product takeaway), not just summarizing news.
-- Start with a sharp 1-2 line hook that stops the scroll without sounding like clickbait.
-- Use short, scannable paragraphs (1-2 sentences each) and plain bullet points (use "•" or "→", NOT Markdown "**bold**" or "*italics*" because LinkedIn does not render Markdown).
-- Length: 140 to 230 words.
-- End with a thoughtful question to invite discussion, plus 3-4 relevant hashtags on the last line (e.g. #AI #SaaS #TechLearning #SoftwareEngineering).
-- Do NOT include the raw URL inside the post body unless essential; keep the focus on the insight.
-- BANNED clichés: "In today's fast-paced world", "Game-changer", "Delve", "Buckle up", "Let's dive in", "Revolutionize", "Unleash". Sound like a thoughtful human practitioner sharing notes.
+Strict post style rules:
+- Teach *how it works* or *why it matters* (concrete engineering takeaway, trade-off, or pattern).
+- Start with a sharp 1-2 line hook.
+- Use short, scannable paragraphs (1-2 sentences) and plain bullet points ("•" or "→", NO Markdown "**bold**" or "*italics*").
+- Length: 150 to 240 words.
+- End with a thoughtful engineering question + 3-4 hashtags (e.g. #SoftwareEngineering #Backend #Microservices #AI #DevOps).
+- BANNED clichés: "In today's fast-paced world", "Game-changer", "Delve", "Buckle up", "Let's dive in", "Revolutionize", "Unleash".
+
+Strict Mermaid diagram rules:
+- Use `flowchart LR` (or `sequenceDiagram`) with 4 to 7 nodes max so it stays crisp and readable on mobile.
+- Use simple alphanumeric node IDs (A, B, C...) and short labels in quotes, e.g. `A["API Gateway"] --> B["Auth Service"]`.
+- Do NOT include markdown fences (no ```mermaid).
 
 Return ONLY valid JSON with this exact schema:
 {{
   "selected_index": 0,
   "post_text": "The full LinkedIn post text ready to publish",
-  "image_prompt": "A concise visual prompt (15-25 words) for a clean, modern tech diagram or illustration matching the post topic (e.g. microservices architecture diagram, dark slate background, minimal vector style, no text)"
+  "mermaid_code": "flowchart LR\n  A[\"Client\"] --> B[\"API Gateway\"]"
 }}"""
 
     payload: dict[str, Any] = {
@@ -183,29 +188,66 @@ Return ONLY valid JSON with this exact schema:
     if not post_text:
         raise ValueError("Gemini returned an empty post_text.")
 
-    image_prompt = (result.get("image_prompt") or "").strip()
-    if not image_prompt:
-        image_prompt = f"Clean modern tech architecture diagram illustrating {candidates[idx]['title']}, minimal vector style, dark background, no text"
+    mermaid_code = (result.get("mermaid_code") or "").strip()
+    mermaid_code = re.sub(r"^```(?:mermaid)?\s*|\s*```$", "", mermaid_code).strip()
 
     return {
         "post_text": post_text,
-        "image_prompt": image_prompt,
+        "mermaid_code": mermaid_code,
         "selected_title": candidates[idx]["title"],
         "selected_link": candidates[idx]["link"],
     }
 
 
-def generate_topic_image(image_prompt: str) -> bytes | None:
-    """Generate a topic-relevant image for free via Pollinations.ai."""
-    encoded = quote(image_prompt, safe="")
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1200&height=627&nologo=true"
+def render_mermaid_diagram(mermaid_code: str) -> bytes | None:
+    """Render a Mermaid architecture diagram to a clean, watermark-free PNG via mermaid.ink."""
+    if not mermaid_code:
+        return None
+    encoded = base64.urlsafe_b64encode(mermaid_code.encode("utf-8")).decode("ascii")
+    url = f"https://mermaid.ink/img/{encoded}?type=png&theme=dark&bgColor=0f172a"
     try:
-        resp = requests.get(url, headers=REQUEST_HEADERS, timeout=60)
+        resp = requests.get(url, headers=REQUEST_HEADERS, timeout=30)
         resp.raise_for_status()
-        if resp.headers.get("content-type", "").startswith("image/") and len(resp.content) > 1000:
+        if resp.headers.get("content-type", "").startswith("image/") and len(resp.content) > 2000:
             return resp.content
     except requests.RequestException as exc:
-        print(f"[warn] Image generation failed, falling back to text-only: {exc}", file=sys.stderr)
+        print(f"[warn] Mermaid diagram render failed: {exc}", file=sys.stderr)
+    return None
+
+
+def fetch_article_image(article_url: str) -> bytes | None:
+    """Extract and download the article's og:image/twitter:image if available."""
+    try:
+        page_resp = requests.get(article_url, headers=REQUEST_HEADERS, timeout=15)
+        page_resp.raise_for_status()
+        html = page_resp.text[:100_000]
+    except requests.RequestException as exc:
+        print(f"[warn] Could not fetch article page for image: {exc}", file=sys.stderr)
+        return None
+
+    match = re.search(
+        r'<meta[^>]+(?:property=["\']og:image["\']|name=["\']twitter:image["\'])[^>]+content=["\']([^"\']+)["\']',
+        html,
+        re.IGNORECASE,
+    ) or re.search(
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property=["\']og:image["\']|name=["\']twitter:image["\'])',
+        html,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    img_url = match.group(1).strip()
+    if not img_url.startswith(("http://", "https://")):
+        return None
+
+    try:
+        img_resp = requests.get(img_url, headers=REQUEST_HEADERS, timeout=20)
+        img_resp.raise_for_status()
+        if img_resp.headers.get("content-type", "").startswith("image/") and len(img_resp.content) > 5000:
+            return img_resp.content
+    except requests.RequestException as exc:
+        print(f"[warn] Could not download article image: {exc}", file=sys.stderr)
     return None
 
 
@@ -326,18 +368,22 @@ def main() -> int:
     print("\n--- Selected Topic ---")
     print(f"Title: {generated['selected_title']}")
     print(f"Link:  {generated['selected_link']}")
-    print(f"Image Prompt: {generated['image_prompt']}")
+    print("\n--- Mermaid Diagram ---")
+    print(generated["mermaid_code"] or "(none)")
     print("\n--- Generated LinkedIn Post ---")
     print(generated["post_text"])
     print("-------------------------------\n")
 
     if dry_run:
-        print("[dry-run] Skipping image generation, LinkedIn publish, and history update.")
+        print("[dry-run] Skipping diagram render, LinkedIn publish, and history update.")
         return 0
 
     image_urn: str | None = None
-    print("Generating topic image...")
-    image_bytes = generate_topic_image(generated["image_prompt"])
+    print("Rendering architecture diagram...")
+    image_bytes = render_mermaid_diagram(generated["mermaid_code"])
+    if not image_bytes:
+        print("Falling back to article cover image...")
+        image_bytes = fetch_article_image(generated["selected_link"])
     if image_bytes:
         print("Uploading image to LinkedIn...")
         image_urn = upload_image_to_linkedin(image_bytes, linkedin_token, person_urn)
